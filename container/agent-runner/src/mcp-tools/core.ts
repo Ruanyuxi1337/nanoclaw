@@ -92,6 +92,15 @@ function resolveRouting(
   return { channel_type: 'agent', platform_id: dest.agentGroupId!, thread_id: null, resolvedName: to };
 }
 
+/**
+ * 安全路径验证：防止文件读取逃逸容器工作空间目录挂载
+ * 保证路径只在基准目录内
+ */
+function isSafePath(baseDir: string, targetPath: string): boolean {
+  const relative = path.relative(baseDir, targetPath);
+  return !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
 export const sendMessage: McpToolDefinition = {
   tool: {
     name: 'send_message',
@@ -154,6 +163,13 @@ export const sendFile: McpToolDefinition = {
     if ('error' in routing) return err(routing.error);
 
     const resolvedPath = path.isAbsolute(filePath) ? filePath : path.resolve('/workspace/agent', filePath);
+    
+    // 安全性修复：校验解析后的文件绝对路径是否超出了指定的容器工作空间，避免路径跨越泄露系统文件
+    if (!isSafePath('/workspace/agent', resolvedPath)) {
+      log(`[安全拦截] 发现试图从工作空间外读取文件: ${resolvedPath}`);
+      return err('Access Denied: You are not allowed to access paths outside the /workspace/agent directory.');
+    }
+
     if (!fs.existsSync(resolvedPath)) return err(`File not found: ${filePath}`);
 
     const id = generateId();

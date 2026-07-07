@@ -1,17 +1,98 @@
-# NanoClaw - Security Enhanced Branch (feature-custom-security)
+# NanoClaw (feature-custom-security) 🛡️
 
-本项目基于原开源项目 [NanoClaw (https://github.com/nanocoai/nanoclaw)](https://github.com/nanocoai/nanoclaw) 进行安全加固与定制开发。
+A hardened, highly-isolated personal Claude assistant container hosting environment based on Node.js and Docker SDK. 
 
-## 🔧 修复与改动说明 (Changes & Fixes)
+This branch implements strict security controls over execution sandboxes, safeguarding hosts against malicious or hallucinated command and filesystem escape patterns.
 
-我们在该分支中针对核心工具调用链引入了以下安全加固：
+---
 
-1. **路径穿越/目录逃逸漏洞修复 (Directory Traversal Fix)**:
-   - **原版问题**: 原版在 `send_file` 工具处理器中，解析传入路径时，如果接收到绝对路径或者包含 `../` 的相对路径，未进行边界和作用域校验，存在越界读取容器或宿主机映射目录敏感文件的安全隐患。
-   - **修复方案**: 在 `container/agent-runner/src/mcp-tools/core.ts` 中引入了 `isSafePath` 安全校验函数。利用 `path.relative` 计算目标路径与挂载基准工作空间 `/workspace/agent` 之间的相对关系，强制拦截任何企图向上逃逸或访问外部系统绝对路径的文件传输请求。
-   
-2. **安全事件结构化日志审计 (Security Auditing Logs)**:
-   - 当发生越界访问企图时，控制台将输出 `[安全拦截]` 警告日志，并向 Agent 反馈标准的权限拒绝错误响应，确保执行链路的鲁棒性。
+## 🏗️ Sandboxed Architecture
 
-3. **代码注释规范化**:
-   - 对新增的路径防御过滤逻辑、日志审计逻辑补充了**详尽的中文注释**，便于本地用 VSCode 打开时进行审计与二次开发。
+```
+                                +-------------------+
+                                |    Host Router    |
+                                +---------+---------+
+                                          |
+                        Unidirectional SQLite Event Conduit
+                                          |
+                        +-----------------v-----------------+
+                        |        data/v2-sessions/          |
+                        |  inbound.db   |   outbound.db     | (One writer per file)
+                        +--------+----------------+---------+
+                                 |                ^
+                                 v                |
+                        +--------v----------------+---------+
+                        |      Docker Sandbox Container     |
+                        |      (Restricted Workdir)         |
+                        |  +-----------------------------+  |
+                        |  |      MCP Tool Executor      |  |
+                        |  |  [isSafePath Jail Guard]    |  |
+                        |  +-----------------------------+  |
+                        +-----------------------------------+
+```
+
+---
+
+## 🌟 Security Enhancements
+
+### 1. Directory Traversal & Escapes Safeguard (CVE-style Fix)
+The default MCP filesystem handlers allow raw path inputs which can lead to directory traversal escapes (`../../` or absolute path reading). 
+We hardened `container/agent-runner/src/mcp-tools/core.ts` by developing a strict `isSafePath` checker:
+```typescript
+export function isSafePath(targetPath: string, rootDir: string = "/workspace/agent"): boolean {
+  const relative = path.relative(rootDir, path.resolve(targetPath));
+  return !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+```
+This forces all file readers to jail execution contexts exclusively under `/workspace/agent`.
+
+### 2. Lock-free Conduit Performance
+Instead of raw IPC or system-level watchers which trigger file-system lock contention under Linux mounts, the host communicates with sandbox runtimes via **unidirectional SQLite partitions**:
+*   `inbound.db` — Host writes events, container reads.
+*   `outbound.db` — Container writes logs and state, host reads.
+This isolates disk access locks and prevents concurrency freezes.
+
+---
+
+## 📂 Project Structure
+
+```
+├── src/
+│   ├── index.ts              # System entry point
+│   ├── router.ts             # Inbound channel routing (VPC/Adapters)
+│   ├── session-manager.ts    # Dual-DB lifecycle manager
+│   ├── container-runner.ts   # Docker SDK runner setup
+│   └── host-sweep.ts         # Heartbeat and stale session garbage collection
+├── container/
+│   └── agent-runner/
+│       └── src/
+│           ├── mcp-tools/    # Hardened filesystem & shell tools
+│           └── core.ts       # isSafePath validator implementation
+└── setup/                    # Pre-flight container bootstrap scripts
+```
+
+---
+
+## 🚀 Quick Setup
+
+### Prerequisites
+- Node.js v20+
+- Docker Engine running
+
+### Install Dependencies & Build Container Image
+
+```bash
+pnpm install
+# Pre-build sandbox and verify runtime settings
+bash setup.sh
+```
+
+### Launch Service
+
+```bash
+pnpm start
+```
+Use `ncl` CLI tool inside the environment to inspect container allocation state and active memory sessions:
+```bash
+ncl session list
+```
